@@ -16,9 +16,12 @@
 package okhttp3.dnsoverhttps
 
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.ArrayList
 import java.util.concurrent.CountDownLatch
+import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
@@ -41,6 +44,12 @@ import okhttp3.internal.publicsuffix.PublicSuffixDatabase
  * > of this section.  The DNS API server defines the URI used by the
  * > request through the use of a URI Template.
  *
+ * ### Warning: This is a non-final API.
+ *
+ * As of OkHttp 3.14, this feature is an unstable preview: the API is subject to change, and the
+ * implementation is incomplete. We expect that OkHttp 4.6 or 4.7 will finalize this API. Until
+ * then, expect API and behavior changes when you update your OkHttp dependency.**
+ *
  * [doh_spec]: https://tools.ietf.org/html/draft-ietf-doh-dns-over-https-13
  */
 class DnsOverHttps internal constructor(
@@ -49,7 +58,7 @@ class DnsOverHttps internal constructor(
   @get:JvmName("includeIPv6") val includeIPv6: Boolean,
   @get:JvmName("post") val post: Boolean,
   @get:JvmName("resolvePrivateAddresses") val resolvePrivateAddresses: Boolean,
-  @get:JvmName("resolvePublicAddresses") val resolvePublicAddresses: Boolean,
+  @get:JvmName("resolvePublicAddresses") val resolvePublicAddresses: Boolean
 ) : Dns {
   @Throws(UnknownHostException::class)
   override fun lookup(hostname: String): List<InetAddress> {
@@ -70,54 +79,61 @@ class DnsOverHttps internal constructor(
 
   @Throws(UnknownHostException::class)
   private fun lookupHttps(hostname: String): List<InetAddress> {
-    val networkRequests =
-      buildList {
-        add(client.newCall(buildRequest(hostname, DnsRecordCodec.TYPE_A)))
-
-        if (includeIPv6) {
-          add(client.newCall(buildRequest(hostname, DnsRecordCodec.TYPE_AAAA)))
-        }
-      }
-
+    val networkRequests = ArrayList<Call>(2)
     val failures = ArrayList<Exception>(2)
     val results = ArrayList<InetAddress>(5)
+
+    buildRequest(hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_A)
+
+    if (includeIPv6) {
+      buildRequest(hostname, networkRequests, results, failures, DnsRecordCodec.TYPE_AAAA)
+    }
+
     executeRequests(hostname, networkRequests, results, failures)
 
-    return results.ifEmpty {
+    return if (results.isNotEmpty()) {
+      results
+    } else {
       throwBestFailure(hostname, failures)
     }
+  }
+
+  private fun buildRequest(
+    hostname: String,
+    networkRequests: MutableList<Call>,
+    results: MutableList<InetAddress>,
+    failures: MutableList<Exception>,
+    type: Int
+  ) {
+    val request = buildRequest(hostname, type)
+    val response = getCacheOnlyResponse(request)
+
+    response?.let { processResponse(it, hostname, results, failures) } ?: networkRequests.add(
+        client.newCall(request))
   }
 
   private fun executeRequests(
     hostname: String,
     networkRequests: List<Call>,
     responses: MutableList<InetAddress>,
-    failures: MutableList<Exception>,
+    failures: MutableList<Exception>
   ) {
     val latch = CountDownLatch(networkRequests.size)
 
     for (call in networkRequests) {
-      call.enqueue(
-        object : Callback {
-          override fun onFailure(
-            call: Call,
-            e: IOException,
-          ) {
-            synchronized(failures) {
-              failures.add(e)
-            }
-            latch.countDown()
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          synchronized(failures) {
+            failures.add(e)
           }
+          latch.countDown()
+        }
 
-          override fun onResponse(
-            call: Call,
-            response: Response,
-          ) {
-            processResponse(response, hostname, responses, failures)
-            latch.countDown()
-          }
-        },
-      )
+        override fun onResponse(call: Call, response: Response) {
+          processResponse(response, hostname, responses, failures)
+          latch.countDown()
+        }
+      })
     }
 
     try {
@@ -131,7 +147,7 @@ class DnsOverHttps internal constructor(
     response: Response,
     hostname: String,
     results: MutableList<InetAddress>,
-    failures: MutableList<Exception>,
+    failures: MutableList<Exception>
   ) {
     try {
       val addresses = readResponse(hostname, response)
@@ -146,10 +162,7 @@ class DnsOverHttps internal constructor(
   }
 
   @Throws(UnknownHostException::class)
-  private fun throwBestFailure(
-    hostname: String,
-    failures: List<Exception>,
-  ): List<InetAddress> {
+  private fun throwBestFailure(hostname: String, failures: List<Exception>): List<InetAddress> {
     if (failures.isEmpty()) {
       throw UnknownHostException(hostname)
     }
@@ -170,12 +183,33 @@ class DnsOverHttps internal constructor(
     throw unknownHostException
   }
 
+  private fun getCacheOnlyResponse(request: Request): Response? {
+    if (!post && client.cache != null) {
+      try {
+        // Use the cache without hitting the network first
+        // 504 code indicates that the Cache is stale
+        val preferCache = CacheControl.Builder()
+            .onlyIfCached()
+            .build()
+        val cacheRequest = request.newBuilder().cacheControl(preferCache).build()
+
+        val cacheResponse = client.newCall(cacheRequest).execute()
+
+        if (cacheResponse.code != HttpURLConnection.HTTP_GATEWAY_TIMEOUT) {
+          return cacheResponse
+        }
+      } catch (ioe: IOException) {
+        // Failures are ignored as we can fallback to the network
+        // and hopefully repopulate the cache.
+      }
+    }
+
+    return null
+  }
+
   @Throws(Exception::class)
-  private fun readResponse(
-    hostname: String,
-    response: Response,
-  ): List<InetAddress> {
-    if (response.cacheResponse == null && response.protocol !== Protocol.HTTP_2 && response.protocol !== Protocol.QUIC) {
+  private fun readResponse(hostname: String, response: Response): List<InetAddress> {
+    if (response.cacheResponse == null && response.protocol !== Protocol.HTTP_2) {
       Platform.get().log("Incorrect protocol: ${response.protocol}", Platform.WARN)
     }
 
@@ -186,9 +220,9 @@ class DnsOverHttps internal constructor(
 
       val body = response.body
 
-      if (body.contentLength() > MAX_RESPONSE_SIZE) {
+      if (body!!.contentLength() > MAX_RESPONSE_SIZE) {
         throw IOException(
-          "response size exceeds limit ($MAX_RESPONSE_SIZE bytes): ${body.contentLength()} bytes",
+            "response size exceeds limit ($MAX_RESPONSE_SIZE bytes): ${body.contentLength()} bytes"
         )
       }
 
@@ -198,28 +232,15 @@ class DnsOverHttps internal constructor(
     }
   }
 
-  private fun buildRequest(
-    hostname: String,
-    type: Int,
-  ): Request =
-    Request
-      .Builder()
-      .header("Accept", DNS_MESSAGE.toString())
-      .apply {
+  private fun buildRequest(hostname: String, type: Int): Request =
+      Request.Builder().header("Accept", DNS_MESSAGE.toString()).apply {
         val query = DnsRecordCodec.encodeQuery(hostname, type)
 
-        val dnsUrl: HttpUrl = this@DnsOverHttps.url
         if (post) {
-          url(dnsUrl)
-            .cacheUrlOverride(
-              dnsUrl
-                .newBuilder()
-                .addQueryParameter("hostname", hostname)
-                .build(),
-            ).post(query.toRequestBody(DNS_MESSAGE))
+          url(url).post(query.toRequestBody(DNS_MESSAGE))
         } else {
           val encoded = query.base64Url().replace("=", "")
-          val requestUrl = dnsUrl.newBuilder().addQueryParameter("dns", encoded).build()
+          val requestUrl = url.newBuilder().addQueryParameter("dns", encoded).build()
 
           url(requestUrl)
         }
@@ -238,56 +259,49 @@ class DnsOverHttps internal constructor(
     fun build(): DnsOverHttps {
       val client = this.client ?: throw NullPointerException("client not set")
       return DnsOverHttps(
-        client.newBuilder().dns(buildBootstrapClient(this)).build(),
-        checkNotNull(url) { "url not set" },
-        includeIPv6,
-        post,
-        resolvePrivateAddresses,
-        resolvePublicAddresses,
+          client.newBuilder().dns(buildBootstrapClient(this)).build(),
+          checkNotNull(url) { "url not set" },
+          includeIPv6,
+          post,
+          resolvePrivateAddresses,
+          resolvePublicAddresses
       )
     }
 
-    fun client(client: OkHttpClient) =
-      apply {
-        this.client = client
-      }
+    fun client(client: OkHttpClient) = apply {
+      this.client = client
+    }
 
-    fun url(url: HttpUrl) =
-      apply {
-        this.url = url
-      }
+    fun url(url: HttpUrl) = apply {
+      this.url = url
+    }
 
-    fun includeIPv6(includeIPv6: Boolean) =
-      apply {
-        this.includeIPv6 = includeIPv6
-      }
+    fun includeIPv6(includeIPv6: Boolean) = apply {
+      this.includeIPv6 = includeIPv6
+    }
 
-    fun post(post: Boolean) =
-      apply {
-        this.post = post
-      }
+    fun post(post: Boolean) = apply {
+      this.post = post
+    }
 
-    fun resolvePrivateAddresses(resolvePrivateAddresses: Boolean) =
-      apply {
-        this.resolvePrivateAddresses = resolvePrivateAddresses
-      }
+    fun resolvePrivateAddresses(resolvePrivateAddresses: Boolean) = apply {
+      this.resolvePrivateAddresses = resolvePrivateAddresses
+    }
 
-    fun resolvePublicAddresses(resolvePublicAddresses: Boolean) =
-      apply {
-        this.resolvePublicAddresses = resolvePublicAddresses
-      }
+    fun resolvePublicAddresses(resolvePublicAddresses: Boolean) = apply {
+      this.resolvePublicAddresses = resolvePublicAddresses
+    }
 
-    fun bootstrapDnsHosts(bootstrapDnsHosts: List<InetAddress>?) =
-      apply {
-        this.bootstrapDnsHosts = bootstrapDnsHosts
-      }
+    fun bootstrapDnsHosts(bootstrapDnsHosts: List<InetAddress>?) = apply {
+      this.bootstrapDnsHosts = bootstrapDnsHosts
+    }
 
-    fun bootstrapDnsHosts(vararg bootstrapDnsHosts: InetAddress): Builder = bootstrapDnsHosts(bootstrapDnsHosts.toList())
+    fun bootstrapDnsHosts(vararg bootstrapDnsHosts: InetAddress): Builder =
+        bootstrapDnsHosts(bootstrapDnsHosts.toList())
 
-    fun systemDns(systemDns: Dns) =
-      apply {
-        this.systemDns = systemDns
-      }
+    fun systemDns(systemDns: Dns) = apply {
+      this.systemDns = systemDns
+    }
   }
 
   companion object {
@@ -304,6 +318,8 @@ class DnsOverHttps internal constructor(
       }
     }
 
-    internal fun isPrivateHost(host: String): Boolean = PublicSuffixDatabase.get().getEffectiveTldPlusOne(host) == null
+    internal fun isPrivateHost(host: String): Boolean {
+      return PublicSuffixDatabase.get().getEffectiveTldPlusOne(host) == null
+    }
   }
 }

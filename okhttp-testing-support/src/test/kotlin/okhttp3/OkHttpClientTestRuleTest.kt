@@ -15,39 +15,35 @@
  */
 package okhttp3
 
-import assertk.assertThat
-import assertk.assertions.hasMessage
-import kotlin.test.assertFailsWith
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.BeforeEachCallback
-import org.junit.jupiter.api.extension.ExtensionContext
-import org.junit.jupiter.api.extension.RegisterExtension
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
 
 class OkHttpClientTestRuleTest {
-  lateinit var extensionContext: ExtensionContext
-
-  @RegisterExtension @JvmField
-  val beforeEachCallback =
-    BeforeEachCallback { context ->
-      this@OkHttpClientTestRuleTest.extensionContext = context
-    }
-
   @Test fun uncaughtException() {
     val testRule = OkHttpClientTestRule()
-    testRule.beforeEach(extensionContext)
-
-    val thread =
-      object : Thread() {
-        override fun run(): Unit = throw RuntimeException("boom!")
+    val description = Description.createTestDescription(
+        OkHttpClientTestRuleTest::class.java, "test")
+    val statement = testRule.apply(object : Statement() {
+      override fun evaluate() {
+        val thread = object : Thread() {
+          override fun run() {
+            throw RuntimeException("boom!")
+          }
+        }
+        thread.start()
+        thread.join()
       }
-    thread.start()
-    thread.join()
+    }, description)
 
-    assertFailsWith<AssertionError> {
-      testRule.afterEach(extensionContext)
-    }.also { expected ->
+    try {
+      statement.evaluate()
+      fail()
+    } catch (expected: AssertionError) {
       assertThat(expected).hasMessage("uncaught exception thrown during test")
-      assertThat(expected.cause!!).hasMessage("boom!")
+      assertThat(expected.cause).hasMessage("boom!")
     }
   }
 }

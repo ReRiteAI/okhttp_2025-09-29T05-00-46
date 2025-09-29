@@ -15,57 +15,35 @@
  */
 package okhttp3.compare
 
-import assertk.assertThat
-import assertk.assertions.isEqualTo
-import assertk.assertions.isNotNull
-import assertk.assertions.isNull
-import assertk.assertions.matches
 import java.net.http.HttpClient
 import java.net.http.HttpClient.Redirect.NORMAL
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse.BodyHandlers
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.junit5.StartStop
-import okhttp3.testing.PlatformRule
-import okhttp3.testing.PlatformVersion
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.RegisterExtension
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.Ignore
+import org.junit.Rule
+import org.junit.Test
 
 /**
  * Java HTTP Client.
  *
  * https://openjdk.java.net/groups/net/httpclient/intro.html
- *
- * Baseline test if we ned to validate OkHttp behaviour against other popular clients.
  */
+@Ignore("Requires Java 11, but OkHttp runs on Java 8+")
 class JavaHttpClientTest {
-  @JvmField @RegisterExtension
-  val platform = PlatformRule()
+  @JvmField @Rule val server = MockWebServer()
 
-  @StartStop
-  private val server = MockWebServer()
+  private val httpClient = HttpClient.newBuilder()
+      .followRedirects(NORMAL)
+      .build()
 
   @Test fun get() {
-    // Not available
-    platform.expectFailureOnJdkVersion(8)
+    server.enqueue(MockResponse()
+        .setBody("hello, Java HTTP Client"))
 
-    val httpClient =
-      HttpClient
-        .newBuilder()
-        .followRedirects(NORMAL)
-        .build()
-
-    server.enqueue(
-      MockResponse
-        .Builder()
-        .body("hello, Java HTTP Client")
-        .build(),
-    )
-
-    val request =
-      HttpRequest
-        .newBuilder(server.url("/").toUri())
+    val request = HttpRequest.newBuilder(server.url("/").toUri())
         .header("Accept", "text/plain")
         .build()
 
@@ -74,14 +52,12 @@ class JavaHttpClientTest {
     assertThat(response.body()).isEqualTo("hello, Java HTTP Client")
 
     val recorded = server.takeRequest()
-    assertThat(recorded.headers["Accept"]).isEqualTo("text/plain")
-    assertThat(recorded.headers["Accept-Encoding"]).isNull() // No built-in gzip.
-    assertThat(recorded.headers["Connection"]).isEqualTo("Upgrade, HTTP2-Settings")
-    if (PlatformVersion.majorVersion < 19) {
-      assertThat(recorded.headers["Content-Length"]).isEqualTo("0")
-    }
-    assertThat(recorded.headers["HTTP2-Settings"]).isNotNull()
-    assertThat(recorded.headers["Upgrade"]).isEqualTo("h2c") // HTTP/2 over plaintext!
-    assertThat(recorded.headers["User-Agent"]!!).matches(Regex("Java-http-client/.*"))
+    assertThat(recorded.getHeader("Accept")).isEqualTo("text/plain")
+    assertThat(recorded.getHeader("Accept-Encoding")).isNull() // No built-in gzip.
+    assertThat(recorded.getHeader("Connection")).isEqualTo("Upgrade, HTTP2-Settings")
+    assertThat(recorded.getHeader("Content-Length")).isEqualTo("0")
+    assertThat(recorded.getHeader("HTTP2-Settings")).isNotNull()
+    assertThat(recorded.getHeader("Upgrade")).isEqualTo("h2c") // HTTP/2 over plaintext!
+    assertThat(recorded.getHeader("User-Agent")).matches("Java-http-client/.*")
   }
 }

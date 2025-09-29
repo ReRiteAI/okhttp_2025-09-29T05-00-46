@@ -17,57 +17,18 @@ package okhttp3
 
 import java.io.File
 import java.lang.reflect.InvocationTargetException
-import org.junit.jupiter.api.Disabled
-import org.junit.jupiter.api.Tag
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ArgumentsSource
+import org.junit.Ignore
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 
-private val prefix = if (File("samples").exists()) "" else "../../"
-
-private fun mainFiles(): List<File> {
-  val directories =
-    listOf(
-      "$prefix/samples/guide/src/main/java/okhttp3/guide",
-      "$prefix/samples/guide/src/main/java/okhttp3/recipes",
-      "$prefix/samples/guide/src/main/java/okhttp3/recipes/kt",
-    ).map { File(it) }
-
-  return directories.flatMap {
-    it
-      .listFiles()
-      .orEmpty()
-      .filter { f -> f.isFile }
-      .toList()
-  }
-}
-
-internal class MainTestProvider : SimpleProvider() {
-  override fun arguments(): List<Any> {
-    val mainFiles = mainFiles()
-    return mainFiles
-      .map {
-        val suffix = it.path.replace("${prefix}samples/guide/src/main/java/", "")
-        suffix
-          .replace("(.*)\\.java".toRegex()) { mr ->
-            mr.groupValues[1].replace('/', '.')
-          }.replace("(.*)\\.kt".toRegex()) { mr ->
-            mr.groupValues[1].replace('/', '.') + "Kt"
-          }
-      }.sorted()
-  }
-}
-
-@Disabled("Don't run by default")
-@Tag("Slow")
-class AllMainsTest {
-  @ParameterizedTest
-  @ArgumentsSource(MainTestProvider::class)
-  fun runMain(className: String) {
-    val mainMethod =
-      Class
-        .forName(className)
-        .methods
-        .find { it.name == "main" }
+@RunWith(Parameterized::class)
+@Ignore
+class AllMainsTest(val className: String) {
+  @Test
+  fun runMain() {
+    val mainMethod = Class.forName(className)
+        .methods.find { it.name == "main" }
     try {
       if (mainMethod != null) {
         if (mainMethod.parameters.isEmpty()) {
@@ -88,11 +49,42 @@ class AllMainsTest {
   @Suppress("UNUSED_PARAMETER")
   private fun expectedFailure(
     className: String,
-    cause: Throwable,
-  ): Boolean =
-    when (className) {
+    cause: Throwable
+  ): Boolean {
+    return when (className) {
       "okhttp3.recipes.CheckHandshake" -> true // by design
       "okhttp3.recipes.RequestBodyCompression" -> true // expired token
       else -> false
     }
+  }
+
+  companion object {
+    private val prefix = if (File("samples").exists()) "" else "../../"
+
+    @JvmStatic
+    @Parameterized.Parameters(name = "{0}")
+    fun data(): List<String> {
+      val mainFiles = mainFiles()
+      return mainFiles.map {
+        val suffix = it.path.replace("${prefix}samples/guide/src/main/java/", "")
+        suffix.replace("(.*)\\.java".toRegex()) { mr ->
+          mr.groupValues[1].replace('/', '.')
+        }.replace("(.*)\\.kt".toRegex()) { mr ->
+          mr.groupValues[1].replace('/', '.') + "Kt"
+        }
+      }.sorted()
+    }
+
+    private fun mainFiles(): List<File> {
+      val directories = listOf(
+          "$prefix/samples/guide/src/main/java/okhttp3/guide",
+          "$prefix/samples/guide/src/main/java/okhttp3/recipes",
+          "$prefix/samples/guide/src/main/java/okhttp3/recipes/kt"
+      ).map { File(it) }
+
+      return directories.flatMap {
+        it.listFiles().orEmpty().filter { f -> f.isFile }.toList()
+      }
+    }
+  }
 }

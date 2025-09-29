@@ -15,17 +15,14 @@
  */
 package okhttp3.compare
 
-import assertk.assertThat
-import assertk.assertions.isEqualTo
-import assertk.assertions.matches
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.junit5.StartStop
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import okhttp3.testing.PlatformRule
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.RegisterExtension
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.Rule
+import org.junit.Test
 
 /**
  * OkHttp.
@@ -33,31 +30,30 @@ import org.junit.jupiter.api.extension.RegisterExtension
  * https://square.github.io/okhttp/
  */
 class OkHttpClientTest {
-  @JvmField @RegisterExtension
-  val platform = PlatformRule()
+  @get:Rule val platform = PlatformRule()
 
-  @StartStop
-  private val server = MockWebServer()
+  @JvmField @Rule val server = MockWebServer()
+
+  private val client = OkHttpClient()
 
   @Test fun get() {
-    server.enqueue(MockResponse(body = "hello, OkHttp"))
+    platform.assumeNotBouncyCastle()
 
-    val client = OkHttpClient()
+    server.enqueue(MockResponse()
+        .setBody("hello, OkHttp"))
 
-    val request =
-      Request
-        .Builder()
+    val request = Request.Builder()
         .url(server.url("/"))
         .header("Accept", "text/plain")
         .build()
     val response = client.newCall(request).execute()
     assertThat(response.code).isEqualTo(200)
-    assertThat(response.body.string()).isEqualTo("hello, OkHttp")
+    assertThat(response.body!!.string()).isEqualTo("hello, OkHttp")
 
     val recorded = server.takeRequest()
-    assertThat(recorded.headers["Accept"]).isEqualTo("text/plain")
-    assertThat(recorded.headers["Accept-Encoding"]).isEqualTo("gzip")
-    assertThat(recorded.headers["Connection"]).isEqualTo("Keep-Alive")
-    assertThat(recorded.headers["User-Agent"]!!).matches(Regex("okhttp/.*"))
+    assertThat(recorded.getHeader("Accept")).isEqualTo("text/plain")
+    assertThat(recorded.getHeader("Accept-Encoding")).isEqualTo("gzip")
+    assertThat(recorded.getHeader("Connection")).isEqualTo("Keep-Alive")
+    assertThat(recorded.getHeader("User-Agent")).matches("okhttp/.*")
   }
 }

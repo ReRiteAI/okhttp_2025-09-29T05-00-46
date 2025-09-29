@@ -13,36 +13,23 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-@file:Suppress(
-  "CANNOT_OVERRIDE_INVISIBLE_MEMBER",
-  "INVISIBLE_MEMBER",
-  "INVISIBLE_REFERENCE",
-)
-
 package okhttp3
 
-import android.annotation.SuppressLint
-import java.util.concurrent.ThreadFactory
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import java.util.logging.Handler
 import java.util.logging.Level
 import java.util.logging.LogManager
 import java.util.logging.LogRecord
 import java.util.logging.Logger
-import okhttp3.internal.buildConnectionPool
 import okhttp3.internal.concurrent.TaskRunner
-import okhttp3.internal.concurrent.withLock
-import okhttp3.internal.connection.RealConnectionPool
 import okhttp3.internal.http2.Http2
-import okhttp3.internal.taskRunnerInternal
 import okhttp3.testing.Flaky
-import okhttp3.testing.PlatformRule.Companion.LOOM_PROPERTY
-import okhttp3.testing.PlatformRule.Companion.getPlatformSystemProperty
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.fail
-import org.junit.jupiter.api.extension.AfterEachCallback
-import org.junit.jupiter.api.extension.BeforeEachCallback
-import org.junit.jupiter.api.extension.ExtensionContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.fail
+import org.junit.rules.TestRule
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
 
 /**
  * Apply this rule to all tests. It adds additional checks for leaked resources and uncaught
@@ -51,78 +38,51 @@ import org.junit.jupiter.api.extension.ExtensionContext
  * Use [newClient] as a factory for a OkHttpClient instances. These instances are specifically
  * configured for testing.
  */
-class OkHttpClientTestRule :
-  BeforeEachCallback,
-  AfterEachCallback {
+class OkHttpClientTestRule : TestRule {
   private val clientEventsList = mutableListOf<String>()
   private var testClient: OkHttpClient? = null
   private var uncaughtException: Throwable? = null
-  private lateinit var testName: String
-  private var defaultUncaughtExceptionHandler: Thread.UncaughtExceptionHandler? = null
-  private var taskQueuesWereIdle: Boolean = false
-  private val connectionListener = RecordingConnectionListener()
-
   var logger: Logger? = null
+  lateinit var testName: String
 
   var recordEvents = true
   var recordTaskRunner = false
   var recordFrames = false
   var recordSslDebug = false
 
-  private val sslExcludeFilter =
-    Regex(
-      buildString {
-        append("^(?:")
-        append(
-          listOf(
-            "Inaccessible trust store",
-            "trustStore is",
-            "Reload the trust store",
-            "Reload trust certs",
-            "Reloaded",
-            "adding as trusted certificates",
-            "Ignore disabled cipher suite",
-            "Ignore unsupported cipher suite",
-          ).joinToString(separator = "|"),
-        )
-        append(").*")
-      },
-    )
+  private val testLogHandler = object : Handler() {
+    override fun publish(record: LogRecord) {
+      val name = record.loggerName
+      val recorded = when (name) {
+        TaskRunner::class.java.name -> recordTaskRunner
+        Http2::class.java.name -> recordFrames
+        "javax.net.ssl" -> recordSslDebug
+        else -> false
+      }
 
-  private val testLogHandler =
-    object : Handler() {
-      override fun publish(record: LogRecord) {
-        val recorded =
-          when (record.loggerName) {
-            TaskRunner::class.java.name -> recordTaskRunner
-            Http2::class.java.name -> recordFrames
-            "javax.net.ssl" -> recordSslDebug && !sslExcludeFilter.matches(record.message)
-            else -> false
-          }
+      if (recorded) {
+        synchronized(clientEventsList) {
+          clientEventsList.add(record.message)
 
-        if (recorded) {
-          synchronized(clientEventsList) {
-            clientEventsList.add(record.message)
+          if (record.loggerName == "javax.net.ssl") {
+            val parameters = record.parameters
 
-            if (record.loggerName == "javax.net.ssl") {
-              val parameters = record.parameters
-
-              if (parameters != null) {
-                clientEventsList.add(parameters.first().toString())
-              }
+            if (parameters != null) {
+              clientEventsList.add(parameters.first().toString())
             }
           }
         }
       }
-
-      override fun flush() {
-      }
-
-      override fun close() {
-      }
-    }.apply {
-      level = Level.FINEST
     }
+
+    override fun flush() {
+    }
+
+    override fun close() {
+    }
+  }.apply {
+    level = Level.FINEST
+  }
 
   private fun applyLogger(fn: Logger.() -> Unit) {
     Logger.getLogger(OkHttpClient::class.java.`package`.name).fn()
@@ -132,7 +92,8 @@ class OkHttpClientTestRule :
     Logger.getLogger("javax.net.ssl").fn()
   }
 
-  fun wrap(eventListener: EventListener) = EventListener.Factory { ClientRuleEventListener(eventListener, ::addEvent) }
+  fun wrap(eventListener: EventListener) =
+    EventListener.Factory { ClientRuleEventListener(eventListener, ::addEvent) }
 
   fun wrap(eventListenerFactory: EventListener.Factory) =
     EventListener.Factory { call -> ClientRuleEventListener(eventListenerFactory.create(call), ::addEvent) }
@@ -149,50 +110,19 @@ class OkHttpClientTestRule :
   fun newClient(): OkHttpClient {
     var client = testClient
     if (client == null) {
-      client =
-        initialClientBuilder()
+      client = OkHttpClient.Builder()
           .dns(SINGLE_INET_ADDRESS_DNS) // Prevent unexpected fallback addresses.
-          .eventListenerFactory { ClientRuleEventListener(logger = ::addEvent) }
+          .eventListenerFactory(
+              EventListener.Factory { ClientRuleEventListener(logger = ::addEvent) })
           .build()
-      connectionListener.forbidLock(RealConnectionPool.get(client.connectionPool))
-      connectionListener.forbidLock(client.dispatcher)
       testClient = client
     }
     return client
   }
 
-  private fun initialClientBuilder(): OkHttpClient.Builder =
-    if (isLoom()) {
-      val backend = TaskRunner.RealBackend(loomThreadFactory())
-      val taskRunner = TaskRunner(backend)
-
-      OkHttpClient
-        .Builder()
-        .connectionPool(
-          buildConnectionPool(
-            connectionListener = connectionListener,
-            taskRunner = taskRunner,
-          ),
-        ).dispatcher(Dispatcher(backend.executor))
-        .taskRunnerInternal(taskRunner)
-    } else {
-      OkHttpClient
-        .Builder()
-        .connectionPool(ConnectionPool(connectionListener = connectionListener))
-    }
-
-  private fun loomThreadFactory(): ThreadFactory {
-    val ofVirtual = Thread::class.java.getMethod("ofVirtual").invoke(null)
-
-    return Class
-      .forName("java.lang.Thread\$Builder")
-      .getMethod("factory")
-      .invoke(ofVirtual) as ThreadFactory
+  fun newClientBuilder(): OkHttpClient.Builder {
+    return newClient().newBuilder()
   }
-
-  private fun isLoom(): Boolean = getPlatformSystemProperty() == LOOM_PROPERTY
-
-  fun newClientBuilder(): OkHttpClient.Builder = newClient().newBuilder()
 
   @Synchronized private fun addEvent(event: String) {
     if (recordEvents) {
@@ -223,10 +153,7 @@ class OkHttpClientTestRule :
         println("After delay: " + connectionPool.connectionCount())
       }
 
-      connectionPool.evictAll()
-      assertEquals(0, connectionPool.connectionCount()) {
-        "Still ${connectionPool.connectionCount()} connections open"
-      }
+      assertEquals(0, connectionPool.connectionCount())
     }
   }
 
@@ -238,77 +165,93 @@ class OkHttpClientTestRule :
       // a test timeout failure.
       val waitTime = (entryTime + 1_000_000_000L - System.nanoTime())
       if (!queue.idleLatch().await(waitTime, TimeUnit.NANOSECONDS)) {
-        TaskRunner.INSTANCE.withLock {
-          TaskRunner.INSTANCE.cancelAll()
-        }
-        fail<Unit>("Queue still active after 1000 ms")
+        TaskRunner.INSTANCE.cancelAll()
+        fail("Queue still active after 1000 ms")
       }
     }
   }
 
-  override fun beforeEach(context: ExtensionContext) {
-    testName = context.displayName
+  override fun apply(
+    base: Statement,
+    description: Description
+  ): Statement {
+    return object : Statement() {
+      override fun evaluate() {
+        testName = description.methodName
 
-    beforeEach()
+        val defaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+          initUncaughtException(throwable)
+        }
+        val taskQueuesWereIdle = TaskRunner.INSTANCE.activeQueues().isEmpty()
+        var failure: Throwable? = null
+        try {
+          applyLogger {
+            addHandler(testLogHandler)
+            level = Level.FINEST
+            useParentHandlers = false
+          }
+
+          base.evaluate()
+          if (uncaughtException != null) {
+            throw AssertionError("uncaught exception thrown during test", uncaughtException)
+          }
+          logEventsIfFlaky(description)
+        } catch (t: Throwable) {
+          failure = t
+          logEvents()
+          throw t
+        } finally {
+          LogManager.getLogManager().reset()
+
+          Thread.setDefaultUncaughtExceptionHandler(defaultUncaughtExceptionHandler)
+          try {
+            ensureAllConnectionsReleased()
+            releaseClient()
+          } catch (ae: AssertionError) {
+            // Prefer keeping the inflight failure, but don't release this in-use client.
+            if (failure != null) {
+              failure.addSuppressed(ae)
+            } else {
+              failure = ae
+            }
+          }
+
+          try {
+            if (taskQueuesWereIdle) {
+              ensureAllTaskQueuesIdle()
+            }
+          } catch (ae: AssertionError) {
+            // Prefer keeping the inflight failure, but don't release this in-use client.
+            if (failure != null) {
+              failure.addSuppressed(ae)
+            } else {
+              failure = ae
+            }
+          }
+
+          if (failure != null) {
+            throw failure
+          }
+        }
+      }
+
+      private fun releaseClient() {
+        testClient?.dispatcher?.executorService?.shutdown()
+      }
+    }
   }
 
-  private fun beforeEach() {
-    defaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler()
-    Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-      initUncaughtException(throwable)
-    }
-
-    taskQueuesWereIdle = TaskRunner.INSTANCE.activeQueues().isEmpty()
-
-    applyLogger {
-      addHandler(testLogHandler)
-      level = Level.FINEST
-      useParentHandlers = false
-    }
-  }
-
-  @SuppressLint("NewApi")
-  override fun afterEach(context: ExtensionContext) {
-    val failure = context.executionException.orElseGet { null }
-
-    if (uncaughtException != null) {
-      throw failure + AssertionError("uncaught exception thrown during test", uncaughtException)
-    }
-
-    if (context.isFlaky()) {
+  private fun logEventsIfFlaky(description: Description) {
+    if (isTestFlaky(description)) {
       logEvents()
     }
-
-    LogManager.getLogManager().reset()
-
-    var result: Throwable? = failure
-    Thread.setDefaultUncaughtExceptionHandler(defaultUncaughtExceptionHandler)
-    try {
-      ensureAllConnectionsReleased()
-      releaseClient()
-    } catch (ae: AssertionError) {
-      result += ae
-    }
-
-    try {
-      if (taskQueuesWereIdle) {
-        ensureAllTaskQueuesIdle()
-      }
-    } catch (ae: AssertionError) {
-      result += ae
-    }
-
-    if (result != null) throw result
   }
 
-  private fun releaseClient() {
-    testClient?.dispatcher?.executorService?.shutdown()
+  private fun isTestFlaky(description: Description): Boolean {
+    return description.annotations.any { it.annotationClass == Flaky::class } ||
+        description.testClass.annotations.any { it.annotationClass == Flaky::class }
   }
-
-  @SuppressLint("NewApi")
-  private fun ExtensionContext.isFlaky(): Boolean =
-    (testMethod.orElseGet { null }?.isAnnotationPresent(Flaky::class.java) == true) ||
-      (testClass.orElseGet { null }?.isAnnotationPresent(Flaky::class.java) == true)
 
   @Synchronized private fun logEvents() {
     // Will be ineffective if test overrides the listener
@@ -321,25 +264,16 @@ class OkHttpClientTestRule :
     }
   }
 
-  fun recordedConnectionEventTypes(): List<String> = connectionListener.recordedEventTypes()
-
   companion object {
     /**
      * A network that resolves only one IP address per host. Use this when testing route selection
      * fallbacks to prevent the host machine's various IP addresses from interfering.
      */
-    private val SINGLE_INET_ADDRESS_DNS =
-      Dns { hostname ->
+    private val SINGLE_INET_ADDRESS_DNS = object : Dns {
+      override fun lookup(hostname: String): List<InetAddress> {
         val addresses = Dns.SYSTEM.lookup(hostname)
-        listOf(addresses[0])
+        return listOf(addresses[0])
       }
-
-    private operator fun Throwable?.plus(throwable: Throwable): Throwable {
-      if (this != null) {
-        addSuppressed(throwable)
-        return this
-      }
-      return throwable
     }
   }
 }

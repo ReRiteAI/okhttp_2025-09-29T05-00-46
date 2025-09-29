@@ -1,0 +1,59 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+  namespace 'com.squareup.okhttp3.androidtest'
+  
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_21
+    targetCompatibility JavaVersion.VERSION_21
+  }
+
+  kotlinOptions {
+    jvmTarget = '21'
+  }
+
+  packagingOptions {
+    // issue merging due to conflict with httpclient and something else
+    resources {
+      excludes += "META-INF/DEPENDENCIES"
+    }
+  }
+
+  compileSdk 35
+
+  defaultConfig {
+    minSdk 21
+    targetSdk 35
+    versionCode 1
+    versionName "1.0"
+
+    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    testInstrumentationRunnerArguments(['notClass': 'org.conscrypt.KitKatPlatformOpenSSLSocketImplAdapter,org.bouncycastle.pqc.crypto.qtesla.QTeslaKeyEncodingTests'])
+  }
+}
+
+dependencies {
+  implementation "org.jetbrains.kotlin:kotlin-stdlib:${versions.kotlin}"
+  implementation "org.jetbrains.kotlin:kotlin-reflect:${versions.kotlin}"
+  implementation 'com.google.android.gms:play-services-safetynet:18.1.0'
+  implementation project(':okhttp')
+  testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
+  androidTestImplementation(project(':okhttp-testing-support')) {
+    exclude group: 'org.openjsse', module: 'openjsse'
+    exclude group: 'org.conscrypt', module: 'conscrypt-openjdk-uber'
+    exclude group: 'software.amazon.cryptools', module: 'AmazonCorrettoCryptoProvider'
+  }
+  androidTestImplementation "org.bouncycastle:bcprov-jdk18on:${versions.bouncycastle}"
+  androidTestImplementation "org.bouncycastle:bctls-jdk18on:${versions.bouncycastle}"
+  androidTestImplementation "org.conscrypt:conscrypt-android:2.5.2"
+  androidTestImplementation project(':mockwebserver')
+  androidTestImplementation project(':okhttp-tls')
+  androidTestImplementation project(':okhttp-dnsoverhttps')
+  androidTestImplementation project(':okhttp-logging-interceptor')
+  androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+  androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
+  androidTestImplementation 'org.apache.httpcomponents.client5:httpclient5:5.4.1'
+  androidTestImplementation 'com.squareup.moshi:moshi:1.15.1'
+  androidTestImplementation 'com.squareup.moshi:moshi-kotlin:1.15.1'
+}

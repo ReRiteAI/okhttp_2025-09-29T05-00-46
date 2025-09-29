@@ -1,0 +1,44 @@
+plugins {
+    id 'java'
+    id 'org.jetbrains.kotlin.jvm' version '2.2.20'
+    id 'org.jetbrains.kotlin.kapt' version '2.2.20'
+    id 'application'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+dependencies {
+    implementation project(':okhttp')
+    implementation project(':mockwebserver')
+    implementation project(':okhttp-tls')
+    implementation 'org.codehaus.mojo:animal-sniffer-annotations:1.24'
+    implementation 'com.squareup.moshi:moshi:1.15.1'
+    kapt 'com.squareup.moshi:moshi-kotlin-codegen:1.15.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.warnings = false
+    options.release = 21
+}
+
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+    kotlinOptions {
+        jvmTarget = '21'
+        freeCompilerArgs += [
+            '-Xjsr305=strict',
+            '-opt-in=kotlin.RequiresOptIn'
+        ]
+    }
+}
+
+application {
+    mainClass = 'okhttp3.sample.Guide'
+}

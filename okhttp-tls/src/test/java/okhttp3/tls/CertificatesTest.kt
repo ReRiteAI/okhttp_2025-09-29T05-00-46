@@ -15,13 +15,12 @@
  */
 package okhttp3.tls
 
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Test
+import org.junit.Assert
+import org.junit.Test
 
 class CertificatesTest {
   @Test fun testRoundtrip() {
-    val certificateString =
-      """
+    val certificateString = """
       -----BEGIN CERTIFICATE-----
       MIIBmjCCAQOgAwIBAgIBATANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDEwhjYXNo
       LmFwcDAeFw03MDAxMDEwMDAwMDBaFw03MDAxMDEwMDAwMDFaMBMxETAPBgNVBAMT
@@ -36,6 +35,6 @@ class CertificatesTest {
       
       """.trimIndent()
     val certificate = certificateString.decodeCertificatePem()
-    assertEquals(certificateString, certificate.certificatePem())
+    Assert.assertEquals(certificateString, certificate.certificatePem())
   }
 }

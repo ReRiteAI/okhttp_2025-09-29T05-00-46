@@ -16,22 +16,22 @@
 package okhttp3.testing
 
 import okhttp3.internal.platform.Platform
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.RegisterExtension
+import org.junit.Rule
+import org.junit.Test
 
 /**
- * Validates which environment is used by the IDE.
+ * Sanity test for checking which environment and IDE is picking up.
  */
 class PlatformRuleTest {
-  @RegisterExtension @JvmField
-  val platform = PlatformRule()
+  @Suppress("RedundantVisibilityModifier")
+  @JvmField
+  @Rule public val platform = PlatformRule()
 
   @Test
   fun testMode() {
     println(PlatformRule.getPlatformSystemProperty())
     println(Platform.get().javaClass.simpleName)
   }
-
   @Test
   fun testGreenCase() {
   }

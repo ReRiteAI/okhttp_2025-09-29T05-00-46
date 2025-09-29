@@ -18,6 +18,7 @@ package okhttp3.dnsoverhttps
 import java.io.EOFException
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
 import okio.Buffer
 import okio.ByteString
 import okio.utf8Size
@@ -25,47 +26,39 @@ import okio.utf8Size
 /**
  * Trivial Dns Encoder/Decoder, basically ripped from Netty full implementation.
  */
-internal object DnsRecordCodec {
+object DnsRecordCodec {
   private const val SERVFAIL = 2
   private const val NXDOMAIN = 3
   const val TYPE_A = 0x0001
   const val TYPE_AAAA = 0x001c
   private const val TYPE_PTR = 0x000c
-  private val ASCII = Charsets.US_ASCII
+  private val ASCII = StandardCharsets.US_ASCII
 
-  fun encodeQuery(
-    host: String,
-    type: Int,
-  ): ByteString =
-    Buffer()
-      .apply {
-        writeShort(0) // query id
-        writeShort(256) // flags with recursion
-        writeShort(1) // question count
-        writeShort(0) // answerCount
-        writeShort(0) // authorityResourceCount
-        writeShort(0) // additional
+  fun encodeQuery(host: String, type: Int): ByteString = Buffer().apply {
+    writeShort(0) // query id
+    writeShort(256) // flags with recursion
+    writeShort(1) // question count
+    writeShort(0) // answerCount
+    writeShort(0) // authorityResourceCount
+    writeShort(0) // additional
 
-        val nameBuf = Buffer()
-        val labels = host.split('.').dropLastWhile { it.isEmpty() }
-        for (label in labels) {
-          val utf8ByteCount = label.utf8Size()
-          require(utf8ByteCount == label.length.toLong()) { "non-ascii hostname: $host" }
-          nameBuf.writeByte(utf8ByteCount.toInt())
-          nameBuf.writeUtf8(label)
-        }
-        nameBuf.writeByte(0) // end
+    val nameBuf = Buffer()
+    val labels = host.split('.').dropLastWhile { it.isEmpty() }
+    for (label in labels) {
+      val utf8ByteCount = label.utf8Size()
+      require(utf8ByteCount == label.length.toLong()) { "non-ascii hostname: $host" }
+      nameBuf.writeByte(utf8ByteCount.toInt())
+      nameBuf.writeUtf8(label)
+    }
+    nameBuf.writeByte(0) // end
 
-        nameBuf.copyTo(this, 0, nameBuf.size)
-        writeShort(type)
-        writeShort(1) // CLASS_IN
-      }.readByteString()
+    nameBuf.copyTo(this, 0, nameBuf.size)
+    writeShort(type)
+    writeShort(1) // CLASS_IN
+  }.readByteString()
 
   @Throws(Exception::class)
-  fun decodeAnswers(
-    hostname: String,
-    byteString: ByteString,
-  ): List<InetAddress> {
+  fun decodeAnswers(hostname: String, byteString: ByteString): List<InetAddress> {
     val result = mutableListOf<InetAddress>()
 
     val buf = Buffer()
@@ -99,8 +92,7 @@ internal object DnsRecordCodec {
 
       val type = buf.readShort().toInt() and 0xffff
       buf.readShort() // class
-      @Suppress("UNUSED_VARIABLE")
-      val ttl = buf.readInt().toLong() and 0xffffffffL // ttl
+      @Suppress("UNUSED_VARIABLE") val ttl = buf.readInt().toLong() and 0xffffffffL // ttl
       val length = buf.readShort().toInt() and 0xffff
 
       if (type == TYPE_A || type == TYPE_AAAA) {

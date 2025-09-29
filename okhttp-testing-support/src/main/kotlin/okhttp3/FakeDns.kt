@@ -15,21 +15,19 @@
  */
 package okhttp3
 
-import assertk.assertThat
-import assertk.assertions.containsExactly
 import java.net.InetAddress
 import java.net.UnknownHostException
-import okio.Buffer
+import org.assertj.core.api.Assertions.assertThat
 
 class FakeDns : Dns {
   private val hostAddresses: MutableMap<String, List<InetAddress>> = mutableMapOf()
   private val requestedHosts: MutableList<String> = mutableListOf()
-  private var nextAddress = 0xff000064L // 255.0.0.100 in IPv4; ::ff00:64 in IPv6.
+  private var nextAddress = 100
 
   /** Sets the results for `hostname`.  */
   operator fun set(
     hostname: String,
-    addresses: List<InetAddress>,
+    addresses: List<InetAddress>
   ): FakeDns {
     hostAddresses[hostname] = addresses
     return this
@@ -41,11 +39,12 @@ class FakeDns : Dns {
     return this
   }
 
-  @Throws(UnknownHostException::class)
-  fun lookup(
+  @Throws(UnknownHostException::class) fun lookup(
     hostname: String,
-    index: Int,
-  ): InetAddress = hostAddresses[hostname]!![index]
+    index: Int
+  ): InetAddress {
+    return hostAddresses[hostname]!!.get(index)
+  }
 
   @Throws(UnknownHostException::class)
   override fun lookup(hostname: String): List<InetAddress> {
@@ -58,27 +57,26 @@ class FakeDns : Dns {
     requestedHosts.clear()
   }
 
-  /** Allocates and returns `count` fake IPv4 addresses like [255.0.0.100, 255.0.0.101].  */
+  /** Allocates and returns `count` fake addresses like [255.0.0.100, 255.0.0.101].  */
   fun allocate(count: Int): List<InetAddress> {
-    val from = nextAddress
-    nextAddress += count
-    return (from until nextAddress)
-      .map {
-        return@map InetAddress.getByAddress(
-          Buffer().writeInt(it.toInt()).readByteArray(),
+    return try {
+      val result: MutableList<InetAddress> = mutableListOf()
+      for (i in 0 until count) {
+        if (nextAddress > 255) {
+          throw AssertionError("too many addresses allocated")
+        }
+        result.add(
+            InetAddress.getByAddress(
+                byteArrayOf(
+                    255.toByte(), 0.toByte(), 0.toByte(),
+                    nextAddress++.toByte()
+                )
+            )
         )
       }
-  }
-
-  /** Allocates and returns `count` fake IPv6 addresses like [::ff00:64, ::ff00:65].  */
-  fun allocateIpv6(count: Int): List<InetAddress> {
-    val from = nextAddress
-    nextAddress += count
-    return (from until nextAddress)
-      .map {
-        return@map InetAddress.getByAddress(
-          Buffer().writeLong(0L).writeLong(it).readByteArray(),
-        )
-      }
+      result
+    } catch (e: UnknownHostException) {
+      throw AssertionError()
+    }
   }
 }

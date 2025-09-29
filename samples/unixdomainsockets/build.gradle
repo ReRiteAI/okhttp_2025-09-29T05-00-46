@@ -1,0 +1,24 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+dependencies {
+    implementation project(':okhttp')
+    implementation project(':mockwebserver')
+    implementation 'com.github.jnr:jnr-unixsocket:0.38.22'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+}
+
+application {
+    mainClass = 'okhttp3.sample.UnixDomainSockets'
+}

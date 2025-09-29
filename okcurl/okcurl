@@ -1,5 +1,5 @@
 #!/bin/sh -e
 
-../gradlew -q --console plain nativeBuild
+../gradlew -q --console plain installDist
 
-./build/graal/okcurl "$@"
+./build/install/okcurl/bin/okcurl "$@"

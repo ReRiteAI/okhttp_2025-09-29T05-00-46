@@ -45,11 +45,9 @@ import okio.ByteString.Companion.toByteString
 fun String.decodeCertificatePem(): X509Certificate {
   try {
     val certificateFactory = CertificateFactory.getInstance("X.509")
-    val certificates =
-      certificateFactory
+    val certificates = certificateFactory
         .generateCertificates(
-          Buffer().writeUtf8(this).inputStream(),
-        )
+            Buffer().writeUtf8(this).inputStream())
 
     return certificates.single() as X509Certificate
   } catch (nsee: NoSuchElementException) {
@@ -66,12 +64,13 @@ fun String.decodeCertificatePem(): X509Certificate {
  *
  * [rfc_7468]: https://tools.ietf.org/html/rfc7468
  */
-fun X509Certificate.certificatePem(): String =
-  buildString {
+fun X509Certificate.certificatePem(): String {
+  return buildString {
     append("-----BEGIN CERTIFICATE-----\n")
     encodeBase64Lines(encoded.toByteString())
     append("-----END CERTIFICATE-----\n")
   }
+}
 
 internal fun StringBuilder.encodeBase64Lines(data: ByteString) {
   val base64 = data.base64()

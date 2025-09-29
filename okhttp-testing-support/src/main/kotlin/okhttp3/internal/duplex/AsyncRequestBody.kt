@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import okhttp3.MediaType
 import okhttp3.RequestBody
 import okio.BufferedSink
-import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.Assert.assertTrue
 
 /** A duplex request body that keeps the provided sinks so they can be written to later.  */
 class AsyncRequestBody : RequestBody() {
@@ -36,7 +36,9 @@ class AsyncRequestBody : RequestBody() {
   override fun isDuplex(): Boolean = true
 
   @Throws(InterruptedException::class)
-  fun takeSink(): BufferedSink = requestBodySinks.poll(5, SECONDS) ?: throw AssertionError("no sink to take")
+  fun takeSink(): BufferedSink {
+    return requestBodySinks.poll(5, SECONDS) ?: throw AssertionError("no sink to take")
+  }
 
   fun assertNoMoreSinks() {
     assertTrue(requestBodySinks.isEmpty())

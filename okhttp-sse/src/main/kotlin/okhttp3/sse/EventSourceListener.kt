@@ -22,29 +22,17 @@ abstract class EventSourceListener {
    * Invoked when an event source has been accepted by the remote peer and may begin transmitting
    * events.
    */
-  open fun onOpen(
-    eventSource: EventSource,
-    response: Response,
-  ) {
+  open fun onOpen(eventSource: EventSource, response: Response) {
   }
 
   /**
-   * Invoked when a new event has been sent to the client.
-   *
-   * @param id The `id` line of the event, might be null.
-   * @param type The `event` line of the event, might be null.
-   * @param data The `data` line of the event.
+   * TODO description.
    */
-  open fun onEvent(
-    eventSource: EventSource,
-    id: String?,
-    type: String?,
-    data: String,
-  ) {
+  open fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
   }
 
   /**
-   * Invoked when the HTTP connection has been closed normally.
+   * TODO description.
    *
    * No further calls to this listener will be made.
    */
@@ -55,10 +43,6 @@ abstract class EventSourceListener {
    * Invoked when an event source has been closed due to an error reading from or writing to the
    * network. Incoming events may have been lost. No further calls to this listener will be made.
    */
-  open fun onFailure(
-    eventSource: EventSource,
-    t: Throwable?,
-    response: Response?,
-  ) {
+  open fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
   }
 }

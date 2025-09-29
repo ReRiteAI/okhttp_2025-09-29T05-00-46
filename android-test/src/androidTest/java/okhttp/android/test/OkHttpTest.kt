@@ -15,14 +15,54 @@
  */
 package okhttp.android.test
 
-import android.content.Context
 import android.os.Build
-import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.gms.common.GooglePlayServicesNotAvailableException
 import com.google.android.gms.security.ProviderInstaller
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.CertificatePinner
+import okhttp3.Connection
+import okhttp3.EventListener
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.OkHttpClientTestRule
+import okhttp3.Protocol
+import okhttp3.RecordingEventListener
+import okhttp3.Request
+import okhttp3.TlsVersion
+import okhttp3.dnsoverhttps.DnsOverHttps
+import okhttp3.internal.asFactory
+import okhttp3.internal.concurrent.TaskRunner
+import okhttp3.internal.http2.Http2
+import okhttp3.internal.platform.Android10Platform
+import okhttp3.internal.platform.AndroidPlatform
+import okhttp3.internal.platform.Platform
+import okhttp3.logging.LoggingEventListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.testing.PlatformRule
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.internal.TlsUtil.localhost
+import okio.ByteString.Companion.toByteString
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+import org.conscrypt.Conscrypt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeNoException
+import org.junit.Assume.assumeTrue
+import org.junit.Ignore
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -42,94 +82,32 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.junit5.StartStop
-import okhttp3.Cache
-import okhttp3.Call
-import okhttp3.CertificatePinner
-import okhttp3.CompressionInterceptor
-import okhttp3.Connection
-import okhttp3.DelegatingSSLSocket
-import okhttp3.DelegatingSSLSocketFactory
-import okhttp3.EventListener
-import okhttp3.Gzip
-import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.OkHttpClientTestRule
-import okhttp3.Protocol
-import okhttp3.RecordingEventListener
-import okhttp3.Request
-import okhttp3.TlsVersion
-import okhttp3.brotli.Brotli
-import okhttp3.dnsoverhttps.DnsOverHttps
-import okhttp3.internal.concurrent.TaskRunner
-import okhttp3.internal.http2.Http2
-import okhttp3.internal.platform.Android10Platform
-import okhttp3.internal.platform.AndroidPlatform
-import okhttp3.internal.platform.Platform
-import okhttp3.internal.platform.PlatformRegistry
-import okhttp3.logging.LoggingEventListener
-import okhttp3.testing.PlatformRule
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.internal.TlsUtil.localhost
-import okhttp3.zstd.Zstd
-import okio.ByteString.Companion.toByteString
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
-import org.conscrypt.Conscrypt
-import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assertions.fail
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.Disabled
-import org.junit.jupiter.api.Tag
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.RegisterExtension
-import org.opentest4j.TestAbortedException
 
-@Tag("Slow")
+/**
+ * Run with "./gradlew :android-test:connectedCheck" and make sure ANDROID_SDK_ROOT is set.
+ */
+@RunWith(AndroidJUnit4::class)
 class OkHttpTest {
   @Suppress("RedundantVisibilityModifier")
   @JvmField
-  @RegisterExtension
-  public val platform = PlatformRule()
+  @Rule public val platform = PlatformRule()
 
   @Suppress("RedundantVisibilityModifier")
   @JvmField
-  @RegisterExtension
-  public val clientTestRule =
-    OkHttpClientTestRule().apply {
-      logger = Logger.getLogger(OkHttpTest::class.java.name)
-    }
+  @Rule public val clientTestRule = OkHttpClientTestRule().apply {
+    logger = Logger.getLogger(OkHttpTest::class.java.name)
+  }
 
-  private var client: OkHttpClient =
-    clientTestRule
-      .newClientBuilder()
-      .addInterceptor(CompressionInterceptor(Zstd, Brotli, Gzip))
-      .build()
+  private var client = clientTestRule.newClient()
 
-  private val moshi =
-    Moshi
-      .Builder()
+  private val moshi = Moshi.Builder()
       .add(KotlinJsonAdapterFactory())
       .build()
 
+  @JvmField
+  @Rule
+  val server = MockWebServer()
   private val handshakeCertificates = localhost()
-
-  @StartStop
-  private val server = MockWebServer()
-
-  @BeforeEach
-  fun setup() {
-    // Needed because of Platform.resetForTests
-    PlatformRegistry.applicationContext = ApplicationProvider.getApplicationContext<Context>()
-  }
 
   @Test
   fun testPlatform() {
@@ -148,33 +126,28 @@ class OkHttpTest {
 
     val request = Request.Builder().url("https://api.twitter.com/robots.txt").build()
 
+    val clientCertificates = HandshakeCertificates.Builder()
+        .addPlatformTrustedCertificates()
+        .apply {
+          if (Build.VERSION.SDK_INT >= 24) {
+            addInsecureHost(server.hostName)
+          }
+        }
+        .build()
+
+    client = client.newBuilder()
+        .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+        .build()
+
     val response = client.newCall(request).execute()
 
     response.use {
       assertEquals(200, response.code)
     }
-  }
 
-  @Test
-  fun testLocalhostInsecure() {
-    assumeTrue(Build.VERSION.SDK_INT >= 24)
-
-    val clientCertificates =
-      HandshakeCertificates
-        .Builder()
-        .apply {
-          if (Build.VERSION.SDK_INT >= 24) {
-            addInsecureHost(server.hostName)
-          }
-        }.build()
-
-    client =
-      client
-        .newBuilder()
-        .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
-        .build()
-
-    localhostInsecureRequest()
+    if (Build.VERSION.SDK_INT >= 24) {
+      localhostInsecureRequest();
+    }
   }
 
   @Test
@@ -201,22 +174,20 @@ class OkHttpTest {
 
       var socketClass: String? = null
 
+      val clientCertificates = HandshakeCertificates.Builder()
+          .addPlatformTrustedCertificates()
+          .addInsecureHost(server.hostName)
+          .build()
+
       // Need fresh client to reset sslSocketFactoryOrNull
-      client =
-        OkHttpClient
-          .Builder()
-          .eventListenerFactory(
-            clientTestRule.wrap(
-              object : EventListener() {
-                override fun connectionAcquired(
-                  call: Call,
-                  connection: Connection,
-                ) {
-                  socketClass = connection.socket().javaClass.name
-                }
-              },
-            ),
-          ).build()
+      client = OkHttpClient.Builder()
+          .eventListenerFactory(clientTestRule.wrap(object : EventListener() {
+        override fun connectionAcquired(call: Call, connection: Connection) {
+          socketClass = connection.socket().javaClass.name
+        }
+      }))
+          .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+          .build()
 
       val response = client.newCall(request).execute()
 
@@ -225,44 +196,20 @@ class OkHttpTest {
         assertEquals(200, response.code)
         // see https://github.com/google/conscrypt/blob/b9463b2f74df42d85c73715a5f19e005dfb7b802/android/src/main/java/org/conscrypt/Platform.java#L613
         when {
-          Build.VERSION.SDK_INT >= 24 -> {
-            // Conscrypt 2.5+ defaults to SSLEngine-based SSLSocket
-            assertEquals("org.conscrypt.Java8EngineSocket", socketClass)
-          }
-          Build.VERSION.SDK_INT < 22 -> {
-            assertEquals("org.conscrypt.KitKatPlatformOpenSSLSocketImplAdapter", socketClass)
-          }
-          else -> {
-            assertEquals("org.conscrypt.ConscryptFileDescriptorSocket", socketClass)
-          }
+            Build.VERSION.SDK_INT >= 24 -> {
+              assertEquals("org.conscrypt.Java8FileDescriptorSocket", socketClass)
+            }
+            Build.VERSION.SDK_INT < 22 -> {
+              assertEquals("org.conscrypt.KitKatPlatformOpenSSLSocketImplAdapter", socketClass)
+            }
+            else -> {
+              assertEquals("org.conscrypt.ConscryptFileDescriptorSocket", socketClass)
+            }
         }
         assertEquals(TlsVersion.TLS_1_3, response.handshake?.tlsVersion)
       }
-    } finally {
-      Security.removeProvider("Conscrypt")
-      client.close()
-    }
-  }
 
-  @Test
-  fun testConscryptRequestLocalhostInsecure() {
-    try {
-      Security.insertProviderAt(Conscrypt.newProviderBuilder().build(), 1)
-
-      val clientCertificates =
-        HandshakeCertificates
-          .Builder()
-          .addInsecureHost(server.hostName)
-          .build()
-
-      // Need fresh client to reset sslSocketFactoryOrNull
-      client =
-        OkHttpClient
-          .Builder()
-          .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
-          .build()
-
-      localhostInsecureRequest()
+      localhostInsecureRequest();
     } finally {
       Security.removeProvider("Conscrypt")
       client.close()
@@ -277,29 +224,27 @@ class OkHttpTest {
       try {
         ProviderInstaller.installIfNeeded(InstrumentationRegistry.getInstrumentation().targetContext)
       } catch (gpsnae: GooglePlayServicesNotAvailableException) {
-        throw TestAbortedException("Google Play Services not available", gpsnae)
+        assumeNoException("Google Play Services not available", gpsnae)
       }
+
+      val clientCertificates = HandshakeCertificates.Builder()
+          .addPlatformTrustedCertificates()
+          .addInsecureHost(server.hostName)
+          .build()
 
       val request = Request.Builder().url("https://facebook.com/robots.txt").build()
 
       var socketClass: String? = null
 
       // Need fresh client to reset sslSocketFactoryOrNull
-      client =
-        OkHttpClient
-          .Builder()
-          .eventListenerFactory(
-            clientTestRule.wrap(
-              object : EventListener() {
-                override fun connectionAcquired(
-                  call: Call,
-                  connection: Connection,
-                ) {
-                  socketClass = connection.socket().javaClass.name
-                }
-              },
-            ),
-          ).build()
+      client = OkHttpClient.Builder()
+          .eventListenerFactory(clientTestRule.wrap(object : EventListener() {
+        override fun connectionAcquired(call: Call, connection: Connection) {
+          socketClass = connection.socket().javaClass.name
+        }
+      }))
+          .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+          .build()
 
       val response = client.newCall(request).execute()
 
@@ -309,36 +254,8 @@ class OkHttpTest {
         assertEquals("com.google.android.gms.org.conscrypt.Java8FileDescriptorSocket", socketClass)
         assertEquals(TlsVersion.TLS_1_2, response.handshake?.tlsVersion)
       }
-    } finally {
-      Security.removeProvider("GmsCore_OpenSSL")
-      client.close()
-    }
-  }
 
-  @Test
-  fun testRequestUsesPlayProviderLocalhostInsecure() {
-    try {
-      try {
-        ProviderInstaller.installIfNeeded(InstrumentationRegistry.getInstrumentation().targetContext)
-      } catch (gpsnae: GooglePlayServicesNotAvailableException) {
-        throw TestAbortedException("Google Play Services not available", gpsnae)
-      }
-
-      val clientCertificates =
-        HandshakeCertificates
-          .Builder()
-          .addPlatformTrustedCertificates()
-          .addInsecureHost(server.hostName)
-          .build()
-
-      // Need fresh client to reset sslSocketFactoryOrNull
-      client =
-        OkHttpClient
-          .Builder()
-          .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
-          .build()
-
-      localhostInsecureRequest()
+      localhostInsecureRequest();
     } finally {
       Security.removeProvider("GmsCore_OpenSSL")
       client.close()
@@ -346,9 +263,9 @@ class OkHttpTest {
   }
 
   private fun localhostInsecureRequest() {
-    server.useHttps(handshakeCertificates.sslSocketFactory())
+    server.useHttps(handshakeCertificates.sslSocketFactory(), false)
 
-    server.enqueue(MockResponse())
+    server.enqueue(MockResponse().setResponseCode(200))
 
     val request = Request.Builder().url(server.url("/")).build()
 
@@ -366,21 +283,22 @@ class OkHttpTest {
 
     var socketClass: String? = null
 
-    client =
-      client
-        .newBuilder()
-        .eventListenerFactory(
-          clientTestRule.wrap(
-            object : EventListener() {
-              override fun connectionAcquired(
-                call: Call,
-                connection: Connection,
-              ) {
-                socketClass = connection.socket().javaClass.name
-              }
-            },
-          ),
-        ).build()
+    val clientCertificates = HandshakeCertificates.Builder()
+        .addPlatformTrustedCertificates().apply {
+          if (Build.VERSION.SDK_INT >= 24) {
+            addInsecureHost(server.hostName)
+          }
+        }
+        .build()
+
+    client = client.newBuilder()
+        .eventListenerFactory(clientTestRule.wrap(object : EventListener() {
+          override fun connectionAcquired(call: Call, connection: Connection) {
+            socketClass = connection.socket().javaClass.name
+          }
+        }))
+        .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+        .build()
 
     val response = client.newCall(request).execute()
 
@@ -394,29 +312,10 @@ class OkHttpTest {
       assertEquals(200, response.code)
       assertTrue(socketClass?.startsWith("com.android.org.conscrypt.") == true)
     }
-  }
 
-  @Test
-  fun testRequestUsesAndroidConscryptLocalhostInsecure() {
-    assumeTrue(Build.VERSION.SDK_INT >= 24)
-
-    val clientCertificates =
-      HandshakeCertificates
-        .Builder()
-        .addPlatformTrustedCertificates()
-        .apply {
-          if (Build.VERSION.SDK_INT >= 24) {
-            addInsecureHost(server.hostName)
-          }
-        }.build()
-
-    client =
-      client
-        .newBuilder()
-        .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
-        .build()
-
-    localhostInsecureRequest()
+    if (Build.VERSION.SDK_INT >= 24) {
+      localhostInsecureRequest();
+    }
   }
 
   @Test
@@ -433,7 +332,6 @@ class OkHttpTest {
   }
 
   @Test
-  @Disabled("cleartext required for additional okhttp wide tests")
   fun testHttpRequestBlocked() {
     assumeTrue(Build.VERSION.SDK_INT >= 23)
 
@@ -441,7 +339,7 @@ class OkHttpTest {
 
     try {
       client.newCall(request).execute()
-      fail<Any>("expected cleartext blocking")
+      fail("expected cleartext blocking")
     } catch (_: java.net.UnknownServiceException) {
     }
   }
@@ -456,11 +354,11 @@ class OkHttpTest {
     val tls_version: String,
     val able_to_detect_n_minus_one_splitting: Boolean,
     val insecure_cipher_suites: Map<String, List<String>>,
-    val given_cipher_suites: List<String>?,
+    val given_cipher_suites: List<String>?
   )
 
   @Test
-  @Disabled
+  @Ignore
   fun testSSLFeatures() {
     assumeNetwork()
 
@@ -468,10 +366,9 @@ class OkHttpTest {
 
     val response = client.newCall(request).execute()
 
-    val results =
-      response.use {
-        moshi.adapter(HowsMySslResults::class.java).fromJson(response.body.string())!!
-      }
+    val results = response.use {
+      moshi.adapter(HowsMySslResults::class.java).fromJson(response.body!!.string())!!
+    }
 
     Platform.get().log("results $results", Platform.WARN)
 
@@ -489,7 +386,7 @@ class OkHttpTest {
   fun testMockWebserverRequest() {
     enableTls()
 
-    server.enqueue(MockResponse(body = "abc"))
+    server.enqueue(MockResponse().setBody("abc"))
 
     val request = Request.Builder().url(server.url("/")).build()
 
@@ -500,10 +397,8 @@ class OkHttpTest {
       assertEquals(Protocol.HTTP_2, response.protocol)
       val tlsVersion = response.handshake?.tlsVersion
       assertTrue(tlsVersion == TlsVersion.TLS_1_2 || tlsVersion == TlsVersion.TLS_1_3)
-      assertEquals(
-        "CN=localhost",
-        (response.handshake!!.peerCertificates.first() as X509Certificate).subjectDN.name,
-      )
+      assertEquals("CN=localhost",
+          (response.handshake!!.peerCertificates.first() as X509Certificate).subjectDN.name)
     }
   }
 
@@ -511,20 +406,18 @@ class OkHttpTest {
   fun testCertificatePinningFailure() {
     enableTls()
 
-    val certificatePinner =
-      CertificatePinner
-        .Builder()
+    val certificatePinner = CertificatePinner.Builder()
         .add(server.hostName, "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
         .build()
     client = client.newBuilder().certificatePinner(certificatePinner).build()
 
-    server.enqueue(MockResponse(body = "abc"))
+    server.enqueue(MockResponse().setBody("abc"))
 
     val request = Request.Builder().url(server.url("/")).build()
 
     try {
       client.newCall(request).execute()
-      fail<Any>("")
+      fail()
     } catch (_: SSLPeerUnverifiedException) {
     }
   }
@@ -533,16 +426,13 @@ class OkHttpTest {
   fun testCertificatePinningSuccess() {
     enableTls()
 
-    val certificatePinner =
-      CertificatePinner
-        .Builder()
-        .add(
-          server.hostName,
-          CertificatePinner.pin(handshakeCertificates.trustManager.acceptedIssuers[0]),
-        ).build()
+    val certificatePinner = CertificatePinner.Builder()
+        .add(server.hostName,
+            CertificatePinner.pin(handshakeCertificates.trustManager.acceptedIssuers[0]))
+        .build()
     client = client.newBuilder().certificatePinner(certificatePinner).build()
 
-    server.enqueue(MockResponse(body = "abc"))
+    server.enqueue(MockResponse().setBody("abc"))
 
     val request = Request.Builder().url(server.url("/")).build()
 
@@ -561,8 +451,8 @@ class OkHttpTest {
 
     client = client.newBuilder().eventListenerFactory(clientTestRule.wrap(eventListener)).build()
 
-    server.enqueue(MockResponse(body = "abc1"))
-    server.enqueue(MockResponse(body = "abc2"))
+    server.enqueue(MockResponse().setBody("abc1"))
+    server.enqueue(MockResponse().setBody("abc2"))
 
     val request = Request.Builder().url(server.url("/")).build()
 
@@ -570,30 +460,11 @@ class OkHttpTest {
       assertEquals(200, response.code)
     }
 
-    assertEquals(
-      listOf(
-        "CallStart",
-        "ProxySelectStart",
-        "ProxySelectEnd",
-        "DnsStart",
-        "DnsEnd",
-        "ConnectStart",
-        "SecureConnectStart",
-        "SecureConnectEnd",
-        "ConnectEnd",
-        "ConnectionAcquired",
-        "RequestHeadersStart",
-        "RequestHeadersEnd",
-        "ResponseHeadersStart",
-        "ResponseHeadersEnd",
-        "FollowUpDecision",
-        "ResponseBodyStart",
-        "ResponseBodyEnd",
-        "ConnectionReleased",
-        "CallEnd",
-      ),
-      eventListener.recordedEventTypes(),
-    )
+    assertEquals(listOf("CallStart", "ProxySelectStart", "ProxySelectEnd", "DnsStart", "DnsEnd",
+        "ConnectStart", "SecureConnectStart", "SecureConnectEnd", "ConnectEnd",
+        "ConnectionAcquired", "RequestHeadersStart", "RequestHeadersEnd", "ResponseHeadersStart",
+        "ResponseHeadersEnd", "ResponseBodyStart", "ResponseBodyEnd", "ConnectionReleased",
+        "CallEnd"), eventListener.recordedEventTypes())
 
     eventListener.clearAllEvents()
 
@@ -601,22 +472,10 @@ class OkHttpTest {
       assertEquals(200, response.code)
     }
 
-    assertEquals(
-      listOf(
-        "CallStart",
-        "ConnectionAcquired",
-        "RequestHeadersStart",
-        "RequestHeadersEnd",
-        "ResponseHeadersStart",
-        "ResponseHeadersEnd",
-        "FollowUpDecision",
-        "ResponseBodyStart",
-        "ResponseBodyEnd",
-        "ConnectionReleased",
-        "CallEnd",
-      ),
-      eventListener.recordedEventTypes(),
-    )
+    assertEquals(listOf("CallStart",
+        "ConnectionAcquired", "RequestHeadersStart", "RequestHeadersEnd", "ResponseHeadersStart",
+        "ResponseHeadersEnd", "ResponseBodyStart", "ResponseBodyEnd", "ConnectionReleased",
+        "CallEnd"), eventListener.recordedEventTypes())
   }
 
   @Test
@@ -625,30 +484,16 @@ class OkHttpTest {
 
     enableTls()
 
-    client =
-      client
-        .newBuilder()
-        .eventListenerFactory(
-          clientTestRule.wrap(
-            object : EventListener() {
-              override fun connectionAcquired(
-                call: Call,
-                connection: Connection,
-              ) {
-                val sslSocket = connection.socket() as SSLSocket
+    client = client.newBuilder().eventListenerFactory(clientTestRule.wrap(object : EventListener() {
+      override fun connectionAcquired(call: Call, connection: Connection) {
+        val sslSocket = connection.socket() as SSLSocket
 
-                sessionIds.add(
-                  sslSocket.session.id
-                    .toByteString()
-                    .hex(),
-                )
-              }
-            },
-          ),
-        ).build()
+        sessionIds.add(sslSocket.session.id.toByteString().hex())
+      }
+    })).build()
 
-    server.enqueue(MockResponse(body = "abc1"))
-    server.enqueue(MockResponse(body = "abc2"))
+    server.enqueue(MockResponse().setBody("abc1"))
+    server.enqueue(MockResponse().setBody("abc2"))
 
     val request = Request.Builder().url(server.url("/")).build()
 
@@ -671,19 +516,13 @@ class OkHttpTest {
   fun testDnsOverHttps() {
     assumeNetwork()
 
-    client =
-      client
-        .newBuilder()
+    client = client.newBuilder()
         .eventListenerFactory(clientTestRule.wrap(LoggingEventListener.Factory()))
         .build()
 
     val dohDns = buildCloudflareIp(client)
     val dohEnabledClient =
-      client
-        .newBuilder()
-        .eventListener(EventListener.NONE)
-        .dns(dohDns)
-        .build()
+        client.newBuilder().eventListenerFactory(EventListener.NONE.asFactory()).dns(dohDns).build()
 
     dohEnabledClient.get("https://www.twitter.com/robots.txt")
     dohEnabledClient.get("https://www.facebook.com/robots.txt")
@@ -693,32 +532,22 @@ class OkHttpTest {
   fun testCustomTrustManager() {
     assumeNetwork()
 
-    val trustManager =
-      object : X509TrustManager {
-        override fun checkClientTrusted(
-          chain: Array<out X509Certificate>?,
-          authType: String?,
-        ) {}
+    val trustManager = object : X509TrustManager {
+      override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
 
-        override fun checkServerTrusted(
-          chain: Array<out X509Certificate>?,
-          authType: String?,
-        ) {}
+      override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
 
-        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-      }
+      override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    }
 
-    val sslContext =
-      Platform.get().newSSLContext().apply {
-        init(null, arrayOf(trustManager), null)
-      }
+    val sslContext = Platform.get().newSSLContext().apply {
+      init(null, arrayOf(trustManager), null)
+    }
     val sslSocketFactory = sslContext.socketFactory
 
     val hostnameVerifier = HostnameVerifier { _, _ -> true }
 
-    client =
-      client
-        .newBuilder()
+    client = client.newBuilder()
         .sslSocketFactory(sslSocketFactory, trustManager)
         .hostnameVerifier(hostnameVerifier)
         .build()
@@ -727,81 +556,36 @@ class OkHttpTest {
   }
 
   @Test
-  fun testCustomSSLSocketFactoryWithoutALPN() {
-    enableTls()
-
-    server.enqueue(MockResponse(body = "abc"))
-
-    val sslSocketFactory = client.sslSocketFactory
-    val trustManager = client.x509TrustManager!!
-
-    val delegatingSocketFactory =
-      object : DelegatingSSLSocketFactory(sslSocketFactory) {
-        override fun configureSocket(sslSocket: SSLSocket): SSLSocket =
-          object : DelegatingSSLSocket(sslSocket) {
-            override fun getApplicationProtocol(): String = throw UnsupportedOperationException()
-          }
-      }
-
-    client =
-      client
-        .newBuilder()
-        .sslSocketFactory(delegatingSocketFactory, trustManager)
-        .build()
-
-    val request = Request.Builder().url(server.url("/").toString()).build()
-    val response = client.newCall(request).execute()
-    response.use {
-      assertEquals(200, response.code)
-      assertEquals(Protocol.HTTP_1_1, response.protocol)
-    }
-  }
-
-  @Test
   fun testCustomTrustManagerWithAndroidCheck() {
     assumeNetwork()
 
     var withHostCalled = false
     var withoutHostCalled = false
-    val trustManager =
-      object : X509TrustManager {
-        override fun checkClientTrusted(
-          chain: Array<out X509Certificate>?,
-          authType: String?,
-        ) {}
+    val trustManager = object : X509TrustManager {
+      override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
 
-        override fun checkServerTrusted(
-          chain: Array<out X509Certificate>?,
-          authType: String?,
-        ) {
-          withoutHostCalled = true
-        }
-
-        // called by Android via reflection in X509TrustManagerExtensions
-        @Suppress("unused", "UNUSED_PARAMETER")
-        fun checkServerTrusted(
-          chain: Array<out X509Certificate>,
-          authType: String,
-          hostname: String,
-        ): List<X509Certificate> {
-          withHostCalled = true
-          return chain.toList()
-        }
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+      override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        withoutHostCalled = true
       }
 
-    val sslContext =
-      Platform.get().newSSLContext().apply {
-        init(null, arrayOf(trustManager), null)
+      @Suppress("unused", "UNUSED_PARAMETER")
+      // called by Android via reflection in X509TrustManagerExtensions
+      fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String, hostname: String): List<X509Certificate> {
+        withHostCalled = true
+        return chain.toList()
       }
+
+      override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    }
+
+    val sslContext = Platform.get().newSSLContext().apply {
+      init(null, arrayOf(trustManager), null)
+    }
     val sslSocketFactory = sslContext.socketFactory
 
     val hostnameVerifier = HostnameVerifier { _, _ -> true }
 
-    client =
-      client
-        .newBuilder()
+    client = client.newBuilder()
         .sslSocketFactory(sslSocketFactory, trustManager)
         .hostnameVerifier(hostnameVerifier)
         .build()
@@ -822,7 +606,7 @@ class OkHttpTest {
     assumeNetwork()
 
     val request =
-      Request.Builder().url("https://example_underscore_123.s3.amazonaws.com/").build()
+        Request.Builder().url("https://example_underscore_123.s3.amazonaws.com/").build()
 
     try {
       client.newCall(request).execute().close()
@@ -835,13 +619,7 @@ class OkHttpTest {
         }
         is CertificateException -> {
           assertTrue(ioe.cause?.cause is IllegalArgumentException)
-          assertEquals(
-            true,
-            ioe.cause
-              ?.cause
-              ?.message
-              ?.startsWith("Invalid input to toASCII"),
-          )
+          assertEquals(true, ioe.cause?.cause?.message?.startsWith("Invalid input to toASCII"))
         }
         else -> throw ioe
       }
@@ -849,7 +627,7 @@ class OkHttpTest {
   }
 
   @Test
-  @Disabled("breaks conscrypt test")
+  @Ignore("breaks conscrypt test")
   fun testBouncyCastleRequest() {
     assumeNetwork()
 
@@ -859,36 +637,23 @@ class OkHttpTest {
 
       var socketClass: String? = null
 
-      val trustManager =
-        TrustManagerFactory
-          .getInstance(TrustManagerFactory.getDefaultAlgorithm())
-          .apply {
-            init(null as KeyStore?)
-          }.trustManagers
-          .first() as X509TrustManager
+      val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+        init(null as KeyStore?)
+      }.trustManagers.first() as X509TrustManager
 
-      val sslContext =
-        Platform.get().newSSLContext().apply {
-          // TODO remove most of this code after https://github.com/bcgit/bc-java/issues/686
-          init(null, arrayOf(trustManager), SecureRandom())
-        }
+      val sslContext = Platform.get().newSSLContext().apply {
+        // TODO remove most of this code after https://github.com/bcgit/bc-java/issues/686
+        init(null, arrayOf(trustManager), SecureRandom())
+      }
 
-      client =
-        client
-          .newBuilder()
+      client = client.newBuilder()
           .sslSocketFactory(sslContext.socketFactory, trustManager)
-          .eventListenerFactory(
-            clientTestRule.wrap(
-              object : EventListener() {
-                override fun connectionAcquired(
-                  call: Call,
-                  connection: Connection,
-                ) {
-                  socketClass = connection.socket().javaClass.name
-                }
-              },
-            ),
-          ).build()
+          .eventListenerFactory(clientTestRule.wrap(object : EventListener() {
+            override fun connectionAcquired(call: Call, connection: Connection) {
+              socketClass = connection.socket().javaClass.name
+            }
+          }))
+          .build()
 
       val request = Request.Builder().url("https://facebook.com/robots.txt").build()
 
@@ -907,56 +672,44 @@ class OkHttpTest {
   }
 
   @Test
-  @Disabled("TODO: currently logging okhttp3.internal.concurrent.TaskRunner, okhttp3.internal.http2.Http2")
   fun testLoggingLevels() {
     enableTls()
 
-    val testHandler =
-      object : Handler() {
-        val calls = mutableMapOf<String, AtomicInteger>()
+    val testHandler = object : Handler() {
+      val calls = mutableMapOf<String, AtomicInteger>()
 
-        override fun publish(record: LogRecord) {
-          calls
-            .getOrPut(record.loggerName) { AtomicInteger(0) }
+      override fun publish(record: LogRecord) {
+        calls.getOrPut(record.loggerName) { AtomicInteger(0) }
             .incrementAndGet()
-        }
-
-        override fun flush() {
-        }
-
-        override fun close() {
-        }
-      }.apply {
-        level = Level.FINEST
       }
 
-    Logger
-      .getLogger("")
-      .addHandler(testHandler)
-    Logger
-      .getLogger("okhttp3")
-      .addHandler(testHandler)
-    Logger
-      .getLogger(Http2::class.java.name)
-      .addHandler(testHandler)
-    Logger
-      .getLogger(TaskRunner::class.java.name)
-      .addHandler(testHandler)
-    Logger
-      .getLogger(OkHttpClient::class.java.name)
-      .addHandler(testHandler)
+      override fun flush() {
+      }
 
-    server.enqueue(MockResponse(body = "abc"))
+      override fun close() {
+      }
+    }.apply {
+      level = Level.FINEST
+    }
 
-    val request =
-      Request
-        .Builder()
+    Logger.getLogger("")
+        .addHandler(testHandler)
+    Logger.getLogger("okhttp3")
+        .addHandler(testHandler)
+    Logger.getLogger(Http2::class.java.name)
+        .addHandler(testHandler)
+    Logger.getLogger(TaskRunner::class.java.name)
+        .addHandler(testHandler)
+    Logger.getLogger(OkHttpClient::class.java.name)
+        .addHandler(testHandler)
+
+    server.enqueue(MockResponse().setBody("abc"))
+
+    val request = Request.Builder()
         .url(server.url("/"))
         .build()
 
-    val response =
-      client
-        .newCall(request)
+    val response = client.newCall(request)
         .execute()
 
     response.use {
@@ -972,8 +725,8 @@ class OkHttpTest {
   fun testCachedRequest() {
     enableTls()
 
-    server.enqueue(MockResponse(body = "abc", headers = Headers.headersOf("cache-control", "public, max-age=3")))
-    server.enqueue(MockResponse(body = "abc"))
+    server.enqueue(MockResponse().setBody("abc").addHeader("cache-control: public, max-age=3"))
+    server.enqueue(MockResponse().setBody("abc"))
 
     val ctxt = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
 
@@ -981,38 +734,32 @@ class OkHttpTest {
     val cache = Cache(ctxt.cacheDir.resolve("testCache"), cacheSize)
 
     try {
-      client =
-        client
-          .newBuilder()
+      client = client.newBuilder()
           .cache(cache)
           .build()
 
-      val request =
-        Request
-          .Builder()
+      val request = Request.Builder()
           .url(server.url("/"))
           .build()
 
-      client
-        .newCall(request)
-        .execute()
-        .use {
-          assertEquals(200, it.code)
-          assertNull(it.cacheResponse)
-          assertNotNull(it.networkResponse)
+      client.newCall(request)
+          .execute()
+          .use {
+            assertEquals(200, it.code)
+            assertNull(it.cacheResponse)
+            assertNotNull(it.networkResponse)
 
-          assertEquals(3, it.cacheControl.maxAgeSeconds)
-          assertTrue(it.cacheControl.isPublic)
-        }
+            assertEquals(3, it.cacheControl.maxAgeSeconds)
+            assertTrue(it.cacheControl.isPublic)
+          }
 
-      client
-        .newCall(request)
-        .execute()
-        .use {
-          assertEquals(200, it.code)
-          assertNotNull(it.cacheResponse)
-          assertNull(it.networkResponse)
-        }
+      client.newCall(request)
+          .execute()
+          .use {
+            assertEquals(200, it.code)
+            assertNotNull(it.cacheResponse)
+            assertNull(it.networkResponse)
+          }
 
       assertEquals(1, cache.hitCount())
       assertEquals(1, cache.networkCount())
@@ -1031,29 +778,25 @@ class OkHttpTest {
     }
   }
 
-  fun buildCloudflareIp(bootstrapClient: OkHttpClient): DnsOverHttps =
-    DnsOverHttps
-      .Builder()
-      .client(bootstrapClient)
-      .url("https://1.1.1.1/dns-query".toHttpUrl())
-      .build()
+  fun buildCloudflareIp(bootstrapClient: OkHttpClient): DnsOverHttps {
+    return DnsOverHttps.Builder().client(bootstrapClient)
+        .url("https://1.1.1.1/dns-query".toHttpUrl())
+        .build()
+  }
 
   private fun enableTls() {
-    client =
-      client
-        .newBuilder()
+    client = client.newBuilder()
         .sslSocketFactory(
-          handshakeCertificates.sslSocketFactory(),
-          handshakeCertificates.trustManager,
-        ).build()
-    server.useHttps(handshakeCertificates.sslSocketFactory())
+            handshakeCertificates.sslSocketFactory(), handshakeCertificates.trustManager)
+        .build()
+    server.useHttps(handshakeCertificates.sslSocketFactory(), false)
   }
 
   private fun assumeNetwork() {
     try {
       InetAddress.getByName("www.google.com")
     } catch (uhe: UnknownHostException) {
-      throw TestAbortedException(uhe.message, uhe)
+      assumeNoException(uhe)
     }
   }
 

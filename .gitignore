@@ -1,5 +1,4 @@
 .classpath
-.kotlin
 .project
 .settings
 .gradle
@@ -21,7 +20,6 @@ local.properties
 *.iml
 *.ipr
 *.iws
-*.log
 classes
 
 obj
@@ -33,8 +31,3 @@ docs/4.x
 docs/changelog.md
 docs/contributing.md
 docs/index.md
-
-# jenv
-/.java-version
-/site/
-/docs/changelogs/changelog.md

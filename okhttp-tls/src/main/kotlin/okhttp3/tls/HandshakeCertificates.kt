@@ -13,10 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package okhttp3.tls
 
-import java.security.KeyStoreException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Collections
@@ -72,30 +70,30 @@ import okhttp3.tls.internal.TlsUtil.newTrustManager
  */
 class HandshakeCertificates private constructor(
   @get:JvmName("keyManager") val keyManager: X509KeyManager,
-  @get:JvmName("trustManager") val trustManager: X509TrustManager,
+  @get:JvmName("trustManager") val trustManager: X509TrustManager
 ) {
+
   @JvmName("-deprecated_keyManager")
   @Deprecated(
-    message = "moved to val",
-    replaceWith = ReplaceWith(expression = "keyManager"),
-    level = DeprecationLevel.ERROR,
-  )
+      message = "moved to val",
+      replaceWith = ReplaceWith(expression = "keyManager"),
+      level = DeprecationLevel.ERROR)
   fun keyManager(): X509KeyManager = keyManager
 
   @JvmName("-deprecated_trustManager")
   @Deprecated(
-    message = "moved to val",
-    replaceWith = ReplaceWith(expression = "trustManager"),
-    level = DeprecationLevel.ERROR,
-  )
+      message = "moved to val",
+      replaceWith = ReplaceWith(expression = "trustManager"),
+      level = DeprecationLevel.ERROR)
   fun trustManager(): X509TrustManager = trustManager
 
   fun sslSocketFactory(): SSLSocketFactory = sslContext().socketFactory
 
-  fun sslContext(): SSLContext =
-    Platform.get().newSSLContext().apply {
+  fun sslContext(): SSLContext {
+    return Platform.get().newSSLContext().apply {
       init(arrayOf<KeyManager>(keyManager), arrayOf<TrustManager>(trustManager), SecureRandom())
     }
+  }
 
   class Builder {
     private var heldCertificate: HeldCertificate? = null
@@ -114,7 +112,7 @@ class HandshakeCertificates private constructor(
      */
     fun heldCertificate(
       heldCertificate: HeldCertificate,
-      vararg intermediates: X509Certificate,
+      vararg intermediates: X509Certificate
     ) = apply {
       this.heldCertificate = heldCertificate
       this.intermediates = arrayOf(*intermediates) // Defensive copy.
@@ -124,10 +122,9 @@ class HandshakeCertificates private constructor(
      * Add a trusted root certificate to use when authenticating a peer. Peers must provide
      * a chain of certificates whose root is one of these.
      */
-    fun addTrustedCertificate(certificate: X509Certificate) =
-      apply {
-        this.trustedCertificates += certificate
-      }
+    fun addTrustedCertificate(certificate: X509Certificate) = apply {
+      this.trustedCertificates += certificate
+    }
 
     /**
      * Add all of the host platform's trusted root certificates. This set varies by platform
@@ -141,11 +138,10 @@ class HandshakeCertificates private constructor(
      * certificates. Applications that connect to a known set of servers may be able to mitigate
      * this problem with [certificate pinning][CertificatePinner].
      */
-    fun addPlatformTrustedCertificates() =
-      apply {
-        val platformTrustManager = Platform.get().platformTrustManager()
-        Collections.addAll(trustedCertificates, *platformTrustManager.acceptedIssuers)
-      }
+    fun addPlatformTrustedCertificates() = apply {
+      val platformTrustManager = Platform.get().platformTrustManager()
+      Collections.addAll(trustedCertificates, *platformTrustManager.acceptedIssuers)
+    }
 
     /**
      * Configures this to not authenticate the HTTPS server on to [hostname]. This makes the user
@@ -170,19 +166,12 @@ class HandshakeCertificates private constructor(
      *
      * @param hostname the exact hostname from the URL for insecure connections.
      */
-    fun addInsecureHost(hostname: String) =
-      apply {
-        insecureHosts += hostname
-      }
+    fun addInsecureHost(hostname: String) = apply {
+      insecureHosts += hostname
+    }
 
     fun build(): HandshakeCertificates {
       val immutableInsecureHosts = insecureHosts.toImmutableList()
-
-      val heldCertificate = heldCertificate
-      if (heldCertificate != null && heldCertificate.keyPair.private.format == null) {
-        throw KeyStoreException("unable to support unencodable private key")
-      }
-
       val keyManager = newKeyManager(null, heldCertificate, *(intermediates ?: emptyArray()))
       val trustManager = newTrustManager(null, trustedCertificates, immutableInsecureHosts)
       return HandshakeCertificates(keyManager, trustManager)

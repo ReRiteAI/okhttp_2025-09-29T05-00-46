@@ -20,9 +20,7 @@ import okio.Buffer
 import okio.BufferedSink
 import okio.ByteString
 
-internal class DerWriter(
-  sink: BufferedSink,
-) {
+internal class DerWriter(sink: BufferedSink) {
   /** A stack of buffers that will be concatenated once we know the length of each. */
   private val stack = mutableListOf(sink)
 
@@ -48,12 +46,7 @@ internal class DerWriter(
    */
   var constructed = false
 
-  fun write(
-    name: String,
-    tagClass: Int,
-    tag: Long,
-    block: (BufferedSink) -> Unit,
-  ) {
+  fun write(name: String, tagClass: Int, tag: Long, block: (BufferedSink) -> Unit) {
     val constructedBit: Int
     val content = Buffer()
 
@@ -125,12 +118,11 @@ internal class DerWriter(
   fun writeLong(v: Long) {
     val sink = sink()
 
-    val lengthBitCount: Int =
-      if (v < 0L) {
-        65 - java.lang.Long.numberOfLeadingZeros(v xor -1L)
-      } else {
-        65 - java.lang.Long.numberOfLeadingZeros(v)
-      }
+    val lengthBitCount: Int = if (v < 0L) {
+      65 - java.lang.Long.numberOfLeadingZeros(v xor -1L)
+    } else {
+      65 - java.lang.Long.numberOfLeadingZeros(v)
+    }
 
     val lengthByteCount = (lengthBitCount + 7) / 8
     for (shift in (lengthByteCount - 1) * 8 downTo 0 step 8) {
@@ -155,12 +147,12 @@ internal class DerWriter(
   fun writeObjectIdentifier(s: String) {
     val utf8 = Buffer().writeUtf8(s)
     val v1 = utf8.readDecimalLong()
-    require(utf8.readByte() == '.'.code.toByte())
+    require(utf8.readByte() == '.'.toByte())
     val v2 = utf8.readDecimalLong()
     writeVariableLengthLong(v1 * 40 + v2)
 
     while (!utf8.exhausted()) {
-      require(utf8.readByte() == '.'.code.toByte())
+      require(utf8.readByte() == '.'.toByte())
       val vN = utf8.readDecimalLong()
       writeVariableLengthLong(vN)
     }
@@ -168,13 +160,12 @@ internal class DerWriter(
 
   fun writeRelativeObjectIdentifier(s: String) {
     // Add a leading dot so each subidentifier has a dot prefix.
-    val utf8 =
-      Buffer()
-        .writeByte('.'.code.toByte().toInt())
+    val utf8 = Buffer()
+        .writeByte('.'.toByte().toInt())
         .writeUtf8(s)
 
     while (!utf8.exhausted()) {
-      require(utf8.readByte() == '.'.code.toByte())
+      require(utf8.readByte() == '.'.toByte())
       val vN = utf8.readDecimalLong()
       writeVariableLengthLong(vN)
     }
@@ -191,5 +182,5 @@ internal class DerWriter(
     }
   }
 
-  override fun toString(): String = path.joinToString(separator = " / ")
+  override fun toString() = path.joinToString(separator = " / ")
 }
